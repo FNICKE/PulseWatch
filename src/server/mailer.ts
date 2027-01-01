@@ -1,3 +1,4 @@
+import { sendSmtpEmail } from "./smtp";
 import type { Env } from "./types";
 
 export function maskEmail(email: string): string {
@@ -14,6 +15,7 @@ export function generateSixDigitOtp(): string {
 
 export function getOtpDeliveryMode(env: Env): "brevo" | "resend" | "preview" | "none" {
   if (env.BREVO_API_KEY && env.BREVO_API_KEY.trim().length > 10) return "brevo";
+  if (env.BREVO_SMTP_LOGIN?.trim() && env.BREVO_SMTP_KEY && env.BREVO_SMTP_KEY.trim().length > 10) return "brevo";
   if (env.RESEND_API_KEY && env.RESEND_API_KEY.trim().length > 10) return "resend";
   if (env.OTP_PREVIEW_MODE === "true") return "preview";
   return "none";
@@ -62,6 +64,28 @@ export async function sendLoginOtpEmail(
 ): Promise<{ ok: boolean; error?: string }> {
   const mode = getOtpDeliveryMode(env);
   const { subject, text, html } = buildOtpEmail(userName, code);
+
+  // Brevo SMTP relay (supports xsmtpsib-... SMTP keys directly on Workers via STARTTLS port 587)
+  if (mode === "brevo" && !env.BREVO_API_KEY?.trim() && env.BREVO_SMTP_LOGIN?.trim() && env.BREVO_SMTP_KEY?.trim()) {
+    const sender = parseSender(env.EMAIL_FROM || "PulseWatch <rathodsachin0766@gmail.com>");
+    const res = await sendSmtpEmail({
+      host: env.BREVO_SMTP_HOST?.trim() || "smtp-relay.brevo.com",
+      port: 587,
+      login: env.BREVO_SMTP_LOGIN.trim(),
+      password: env.BREVO_SMTP_KEY.trim(),
+      fromName: sender.name,
+      fromEmail: sender.email,
+      toName: userName,
+      toEmail,
+      subject,
+      text,
+      html,
+    });
+    if (!res.ok) {
+      console.error(JSON.stringify({ level: "error", event: "otp_brevo_smtp_failed", msg: res.error }));
+    }
+    return res;
+  }
 
   // Brevo HTTP API — works with a single verified sender Gmail (no domain required)
   if (mode === "brevo" && env.BREVO_API_KEY) {

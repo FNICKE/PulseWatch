@@ -4,6 +4,9 @@ export interface Env {
   DB: D1Database;
   RESEND_API_KEY?: string;
   BREVO_API_KEY?: string;
+  BREVO_SMTP_LOGIN?: string;
+  BREVO_SMTP_KEY?: string;
+  BREVO_SMTP_HOST?: string;
   EMAIL_FROM?: string;
   OTP_PREVIEW_MODE?: string;
 }
