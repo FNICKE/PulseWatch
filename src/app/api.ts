@@ -56,7 +56,15 @@ export const api = {
   securityStatus: () =>
     req<{ emailOtpEnabled: boolean; provider: "resend" | "preview" | "none" }>("/api/auth/security-status"),
   register: (name: string, email: string, password: string, workspaceName?: string) =>
-    req<{ user: PublicUser; defaultSlug: string }>("/api/auth/register", {
+    req<{
+      requiresOtp?: boolean;
+      challengeId?: string;
+      maskedEmail?: string;
+      deliveryMode?: "resend" | "preview";
+      previewCode?: string;
+      user?: PublicUser;
+      defaultSlug: string;
+    }>("/api/auth/register", {
       method: "POST",
       body: JSON.stringify({ name, email, password, workspaceName }),
     }),

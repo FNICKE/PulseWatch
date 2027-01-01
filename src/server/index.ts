@@ -297,6 +297,14 @@ app.get("/api/auth/me", async (c) => {
 });
 
 app.post("/api/auth/register", async (c) => {
+  const otpMode = getOtpDeliveryMode(c.env);
+  if (otpMode === "none") {
+    return c.json(
+      { error: "Email verification is required before creating an account. Configure RESEND_API_KEY in Worker secrets." },
+      503,
+    );
+  }
+
   const body = await c.req
     .json<{ name?: string; email?: string; password?: string; workspaceName?: string }>()
     .catch(() => null);
@@ -344,12 +352,48 @@ app.post("/api/auth/register", async (c) => {
     .bind(wsId, userId, now)
     .run();
   await writeAuditLog(c.env.DB, wsId, userId, name, "workspace.created", `Created workspace ${wsName}`);
-  await createSession(c.env.DB, userId, c, {
-    userAgent: c.req.header("user-agent"),
-    ipAddress: ip,
-  });
 
-  return c.json({ user: { id: userId, name, email, createdAt: now }, defaultSlug: slug }, 201);
+  // Always require 6-digit email OTP verification before issuing a session cookie.
+  const code = generateSixDigitOtp();
+  const challengeId = bytesToHex(crypto.getRandomValues(new Uint8Array(18)));
+  const codeHash = await sha256Hex(`${challengeId}:${code}`);
+  await c.env.DB.prepare(
+    `INSERT INTO email_otps (challenge_id, user_id, email, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+  )
+    .bind(challengeId, userId, email, codeHash, now + 10 * 60 * 1000, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
+    .run();
+
+  if (otpMode === "resend") {
+    const sent = await sendLoginOtpEmail(c.env, email, name, code);
+    if (!sent.ok) {
+      return c.json({ error: sent.error || "Could not send verification email." }, 502);
+    }
+    return c.json(
+      {
+        requiresOtp: true,
+        challengeId,
+        maskedEmail: maskEmail(email),
+        expiresInSeconds: 600,
+        deliveryMode: "resend",
+        defaultSlug: slug,
+      },
+      201,
+    );
+  }
+
+  return c.json(
+    {
+      requiresOtp: true,
+      challengeId,
+      maskedEmail: maskEmail(email),
+      expiresInSeconds: 600,
+      deliveryMode: "preview",
+      previewCode: code,
+      defaultSlug: slug,
+    },
+    201,
+  );
 });
 
 app.post("/api/auth/login", async (c) => {
@@ -384,55 +428,50 @@ app.post("/api/auth/login", async (c) => {
 
   await clearAuthFailures(c.env.DB, rateKey);
 
-  // If Email OTP is active (RESEND_API_KEY configured, or OTP_PREVIEW_MODE=true locally),
-  // require a 6-digit email verification code before creating the session cookie.
+  // Fail-closed: NEVER issue a session cookie without email OTP verification.
   const otpMode = getOtpDeliveryMode(c.env);
-  if (otpMode !== "none") {
-    const code = generateSixDigitOtp();
-    const challengeId = bytesToHex(crypto.getRandomValues(new Uint8Array(18)));
-    const codeHash = await sha256Hex(`${challengeId}:${code}`);
-    const now = Date.now();
-    const expiresAt = now + 10 * 60 * 1000;
+  if (otpMode === "none") {
+    return c.json(
+      { error: "Email verification is required before signing in. Configure RESEND_API_KEY in Cloudflare Worker secrets." },
+      503,
+    );
+  }
 
-    await c.env.DB.prepare(
-      `INSERT INTO email_otps (challenge_id, user_id, email, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
-       VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-    )
-      .bind(challengeId, userRow.id, userRow.email, codeHash, expiresAt, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
-      .run();
+  const code = generateSixDigitOtp();
+  const challengeId = bytesToHex(crypto.getRandomValues(new Uint8Array(18)));
+  const codeHash = await sha256Hex(`${challengeId}:${code}`);
+  const now = Date.now();
+  const expiresAt = now + 10 * 60 * 1000;
 
-    if (otpMode === "resend") {
-      const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, code);
-      if (!sent.ok) {
-        return c.json({ error: sent.error || "Could not send verification email." }, 502);
-      }
-      return c.json({
-        requiresOtp: true,
-        challengeId,
-        maskedEmail: maskEmail(userRow.email),
-        expiresInSeconds: 600,
-        deliveryMode: "resend",
-      });
+  await c.env.DB.prepare(
+    `INSERT INTO email_otps (challenge_id, user_id, email, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+  )
+    .bind(challengeId, userRow.id, userRow.email, codeHash, expiresAt, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
+    .run();
+
+  if (otpMode === "resend") {
+    const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, code);
+    if (!sent.ok) {
+      return c.json({ error: sent.error || "Could not send verification email." }, 502);
     }
-
-    // Explicit local dev preview mode only (OTP_PREVIEW_MODE=true)
     return c.json({
       requiresOtp: true,
       challengeId,
       maskedEmail: maskEmail(userRow.email),
       expiresInSeconds: 600,
-      deliveryMode: "preview",
-      previewCode: code,
+      deliveryMode: "resend",
     });
   }
 
-  await createSession(c.env.DB, userRow.id, c, {
-    userAgent: c.req.header("user-agent"),
-    ipAddress: ip,
-  });
+  // Explicit local dev preview mode only (OTP_PREVIEW_MODE=true)
   return c.json({
-    requiresOtp: false,
-    user: { id: userRow.id, name: userRow.name, email: userRow.email, createdAt: userRow.created_at },
+    requiresOtp: true,
+    challengeId,
+    maskedEmail: maskEmail(userRow.email),
+    expiresInSeconds: 600,
+    deliveryMode: "preview",
+    previewCode: code,
   });
 });
 

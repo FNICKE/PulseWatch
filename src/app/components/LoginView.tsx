@@ -52,10 +52,21 @@ export function LoginView({ onSuccess, onOpenStatus }: LoginViewProps) {
           setResendIn(60);
           return;
         }
-        onSuccess();
+        setError("Email verification is required before signing in.");
       } else {
-        await api.register(name, email, password, workspaceName || undefined);
-        onSuccess();
+        const res = await api.register(name, email, password, workspaceName || undefined);
+        if (res.requiresOtp && res.challengeId) {
+          setOtp({
+            challengeId: res.challengeId,
+            maskedEmail: res.maskedEmail ?? email,
+            deliveryMode: res.deliveryMode ?? "resend",
+            previewCode: res.previewCode,
+          });
+          setOtpCode("");
+          setResendIn(60);
+          return;
+        }
+        setError("Email verification is required before accessing your workspace.");
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Authentication failed.");
@@ -110,7 +121,7 @@ export function LoginView({ onSuccess, onOpenStatus }: LoginViewProps) {
         setResendIn(60);
         return;
       }
-      onSuccess();
+      setError("Email verification is required before signing in.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Demo login failed.");
     } finally {
