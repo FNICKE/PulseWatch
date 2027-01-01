@@ -35,12 +35,19 @@ export function SettingsView({ workspace, onUpdated, onNotify }: SettingsViewPro
   const [pwBusy, setPwBusy] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [otpStatus, setOtpStatus] = useState<{ emailOtpEnabled: boolean; provider: string } | null>(null);
 
   async function loadSessions() {
-    const res = await fetch("/api/auth/sessions", { credentials: "include" });
+    const [res, secRes] = await Promise.all([
+      fetch("/api/auth/sessions", { credentials: "include" }),
+      fetch("/api/auth/security-status", { credentials: "include" }),
+    ]);
     if (res.ok) {
       const data = (await res.json()) as { sessions: SessionItem[] };
       setSessions(data.sessions);
+    }
+    if (secRes.ok) {
+      setOtpStatus((await secRes.json()) as { emailOtpEnabled: boolean; provider: string });
     }
   }
 
@@ -253,6 +260,27 @@ export function SettingsView({ workspace, onUpdated, onNotify }: SettingsViewPro
           <div className="muted" style={{ fontSize: "0.72rem" }}>
             Protected with CSP, HSTS, X-Frame-Options: DENY, Same-Origin CSRF checks, PBKDF2-SHA256 hashing &amp; brute-force lockout (5 fails → 15m lock).
           </div>
+          {otpStatus && (
+            <div
+              className="row-between"
+              style={{
+                padding: "0.625rem 0.75rem",
+                borderRadius: "var(--radius-sm)",
+                border: "0.0625rem solid var(--border-subtle)",
+                background: "var(--muted)",
+                fontSize: "0.78rem",
+              }}
+            >
+              <strong>Email 6-Digit Login OTP</strong>
+              <span className={`pill ${otpStatus.emailOtpEnabled ? "pill-up" : "pill-soft"}`}>
+                {otpStatus.provider === "resend"
+                  ? "Active (Resend)"
+                  : otpStatus.provider === "preview"
+                    ? "Preview Mode"
+                    : "Add RESEND_API_KEY"}
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -30,6 +30,7 @@ import {
   writeAuditLog,
 } from "./auth";
 import { dispatchWorkspaceAlerts, runDueChecks, runSingleMonitorCheck } from "./checker";
+import { generateSixDigitOtp, getOtpDeliveryMode, maskEmail, sendLoginOtpEmail } from "./mailer";
 import {
   checkRateLimit,
   checkSignupLimit,
@@ -382,13 +383,165 @@ app.post("/api/auth/login", async (c) => {
   }
 
   await clearAuthFailures(c.env.DB, rateKey);
+
+  // If Email OTP is active (RESEND_API_KEY configured, or OTP_PREVIEW_MODE=true locally),
+  // require a 6-digit email verification code before creating the session cookie.
+  const otpMode = getOtpDeliveryMode(c.env);
+  if (otpMode !== "none") {
+    const code = generateSixDigitOtp();
+    const challengeId = bytesToHex(crypto.getRandomValues(new Uint8Array(18)));
+    const codeHash = await sha256Hex(`${challengeId}:${code}`);
+    const now = Date.now();
+    const expiresAt = now + 10 * 60 * 1000;
+
+    await c.env.DB.prepare(
+      `INSERT INTO email_otps (challenge_id, user_id, email, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+    )
+      .bind(challengeId, userRow.id, userRow.email, codeHash, expiresAt, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
+      .run();
+
+    if (otpMode === "resend") {
+      const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, code);
+      if (!sent.ok) {
+        return c.json({ error: sent.error || "Could not send verification email." }, 502);
+      }
+      return c.json({
+        requiresOtp: true,
+        challengeId,
+        maskedEmail: maskEmail(userRow.email),
+        expiresInSeconds: 600,
+        deliveryMode: "resend",
+      });
+    }
+
+    // Explicit local dev preview mode only (OTP_PREVIEW_MODE=true)
+    return c.json({
+      requiresOtp: true,
+      challengeId,
+      maskedEmail: maskEmail(userRow.email),
+      expiresInSeconds: 600,
+      deliveryMode: "preview",
+      previewCode: code,
+    });
+  }
+
   await createSession(c.env.DB, userRow.id, c, {
     userAgent: c.req.header("user-agent"),
     ipAddress: ip,
   });
   return c.json({
+    requiresOtp: false,
     user: { id: userRow.id, name: userRow.name, email: userRow.email, createdAt: userRow.created_at },
   });
+});
+
+app.post("/api/auth/verify-otp", async (c) => {
+  const body = await c.req.json<{ challengeId?: string; code?: string }>().catch(() => null);
+  const challengeId = body?.challengeId?.trim() ?? "";
+  const code = (body?.code ?? "").replace(/\D/g, "");
+
+  if (challengeId.length < 16 || code.length !== 6) {
+    return c.json({ error: "Enter the 6-digit verification code." }, 400);
+  }
+
+  const otpRow = await c.env.DB.prepare("SELECT * FROM email_otps WHERE challenge_id = ?")
+    .bind(challengeId)
+    .first<{
+      id: number;
+      user_id: number;
+      email: string;
+      code_hash: string;
+      attempts: number;
+      expires_at: number;
+      consumed_at: number | null;
+      user_agent: string | null;
+      ip_address: string | null;
+    }>();
+
+  if (!otpRow || otpRow.consumed_at) {
+    return c.json({ error: "Invalid or already used verification challenge." }, 400);
+  }
+  if (Date.now() > otpRow.expires_at) {
+    return c.json({ error: "Verification code expired. Please sign in again." }, 410);
+  }
+  if (otpRow.attempts >= 5) {
+    return c.json({ error: "Too many incorrect codes. Please sign in again." }, 429);
+  }
+
+  const expectedHash = await sha256Hex(`${challengeId}:${code}`);
+  if (expectedHash !== otpRow.code_hash) {
+    await c.env.DB.prepare("UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?").bind(otpRow.id).run();
+    const left = Math.max(0, 4 - otpRow.attempts);
+    return c.json({ error: `Incorrect code. ${left} attempt${left === 1 ? "" : "s"} remaining.` }, 401);
+  }
+
+  await c.env.DB.prepare("UPDATE email_otps SET consumed_at = ? WHERE id = ?").bind(Date.now(), otpRow.id).run();
+  const userRow = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(otpRow.user_id).first<UserRow>();
+  if (!userRow) return c.json({ error: "Account not found." }, 404);
+
+  await createSession(c.env.DB, userRow.id, c, {
+    userAgent: otpRow.user_agent || c.req.header("user-agent"),
+    ipAddress: otpRow.ip_address || getClientIp(c),
+  });
+  return c.json({
+    user: { id: userRow.id, name: userRow.name, email: userRow.email, createdAt: userRow.created_at },
+  });
+});
+
+app.post("/api/auth/resend-otp", async (c) => {
+  const body = await c.req.json<{ challengeId?: string }>().catch(() => null);
+  const challengeId = body?.challengeId?.trim() ?? "";
+  if (challengeId.length < 16) return c.json({ error: "Invalid challenge." }, 400);
+
+  const otpRow = await c.env.DB.prepare("SELECT * FROM email_otps WHERE challenge_id = ?")
+    .bind(challengeId)
+    .first<{
+      id: number;
+      user_id: number;
+      email: string;
+      consumed_at: number | null;
+      created_at: number;
+    }>();
+
+  if (!otpRow || otpRow.consumed_at) {
+    return c.json({ error: "Challenge is no longer active." }, 400);
+  }
+
+  const now = Date.now();
+  const elapsedSec = Math.floor((now - otpRow.created_at) / 1000);
+  if (elapsedSec < 60) {
+    return c.json({ error: `Please wait ${60 - elapsedSec}s before resending.`, retryAfterSeconds: 60 - elapsedSec }, 429);
+  }
+
+  const otpMode = getOtpDeliveryMode(c.env);
+  if (otpMode === "none") return c.json({ error: "Email OTP is not enabled." }, 400);
+
+  const userRow = await c.env.DB.prepare("SELECT name, email FROM users WHERE id = ?")
+    .bind(otpRow.user_id)
+    .first<{ name: string; email: string }>();
+  if (!userRow) return c.json({ error: "Account not found." }, 404);
+
+  const newCode = generateSixDigitOtp();
+  const newHash = await sha256Hex(`${challengeId}:${newCode}`);
+  await c.env.DB.prepare(
+    "UPDATE email_otps SET code_hash = ?, attempts = 0, expires_at = ?, created_at = ? WHERE id = ?",
+  )
+    .bind(newHash, now + 10 * 60 * 1000, now, otpRow.id)
+    .run();
+
+  if (otpMode === "resend") {
+    const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, newCode);
+    if (!sent.ok) return c.json({ error: sent.error || "Could not resend email." }, 502);
+    return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: "resend" });
+  }
+
+  return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: "preview", previewCode: newCode });
+});
+
+app.get("/api/auth/security-status", (c) => {
+  const mode = getOtpDeliveryMode(c.env);
+  return c.json({ emailOtpEnabled: mode !== "none", provider: mode });
 });
 
 app.post("/api/auth/logout", async (c) => {

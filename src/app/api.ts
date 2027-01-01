@@ -35,7 +35,26 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   me: () => req<{ user: PublicUser | null; workspaces: WorkspaceMembership[] }>("/api/auth/me"),
   login: (email: string, password: string) =>
-    req<{ user: PublicUser }>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+    req<{
+      requiresOtp?: boolean;
+      challengeId?: string;
+      maskedEmail?: string;
+      deliveryMode?: "resend" | "preview";
+      previewCode?: string;
+      user?: PublicUser;
+    }>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  verifyOtp: (challengeId: string, code: string) =>
+    req<{ user: PublicUser }>("/api/auth/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ challengeId, code }),
+    }),
+  resendOtp: (challengeId: string) =>
+    req<{ ok: boolean; maskedEmail: string; deliveryMode: "resend" | "preview"; previewCode?: string }>(
+      "/api/auth/resend-otp",
+      { method: "POST", body: JSON.stringify({ challengeId }) },
+    ),
+  securityStatus: () =>
+    req<{ emailOtpEnabled: boolean; provider: "resend" | "preview" | "none" }>("/api/auth/security-status"),
   register: (name: string, email: string, password: string, workspaceName?: string) =>
     req<{ user: PublicUser; defaultSlug: string }>("/api/auth/register", {
       method: "POST",
