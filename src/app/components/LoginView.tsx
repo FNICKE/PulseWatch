@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Activity, ArrowLeft, BarChart3, BellRing, ExternalLink, Lock, MailCheck, RefreshCw, Shield, Zap } from "lucide-react";
+import { Activity, ArrowLeft, BarChart3, BellRing, ExternalLink, Eye, EyeOff, Lock, MailCheck, RefreshCw, Shield, Zap } from "lucide-react";
 import { api, ApiError } from "../api";
 import { PulseWatchLogo } from "./PulseWatchLogo";
 
@@ -21,6 +21,7 @@ export function LoginView({ onSuccess, onOpenStatus }: LoginViewProps) {
   const [workspaceName, setWorkspaceName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -250,16 +251,28 @@ export function LoginView({ onSuccess, onOpenStatus }: LoginViewProps) {
           </div>
           <div className="field">
             <label htmlFor="auth-password">Password</label>
-            <input
-              id="auth-password"
-              className="input"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={mode === "register" ? 8 : 6}
-              placeholder={mode === "register" ? "Min 8 chars, letter + number" : "Enter password"}
-            />
+            <div className="pw-wrap">
+              <input
+                id="auth-password"
+                className="input"
+                type={showPassword ? "text" : "password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                minLength={mode === "register" ? 8 : 6}
+                placeholder={mode === "register" ? "Min 8 chars, letter + number" : "Enter password"}
+              />
+              <button
+                type="button"
+                className="pw-toggle"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                title={showPassword ? "Hide password" : "Show password"}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
           </div>
           {error && <div className="error-box" role="alert">{error}</div>}
           <button type="submit" className="btn btn-primary" disabled={busy}>

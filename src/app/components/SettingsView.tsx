@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { KeyRound, Laptop, LogOut, Plus, Save, Settings, ShieldCheck, Trash2 } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Laptop, LogOut, Plus, Save, Settings, ShieldCheck, Trash2 } from "lucide-react";
 import { hasRole } from "../../shared/engine";
 import type { WorkspaceMembership } from "../../shared/types";
 
@@ -32,6 +32,8 @@ export function SettingsView({ workspace, onUpdated, onNotify }: SettingsViewPro
   // Security state
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [showCurPw, setShowCurPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
   const [pwBusy, setPwBusy] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
@@ -203,11 +205,21 @@ export function SettingsView({ workspace, onUpdated, onNotify }: SettingsViewPro
           <div className="muted">Requires 8+ characters with at least one letter and one number. Automatically signs out other devices.</div>
           <div className="field">
             <label htmlFor="sec-cur-pw">Current password</label>
-            <input id="sec-cur-pw" className="input" type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
+            <div className="pw-wrap">
+              <input id="sec-cur-pw" className="input" type={showCurPw ? "text" : "password"} value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
+              <button type="button" className="pw-toggle" onClick={() => setShowCurPw((v) => !v)} aria-label={showCurPw ? "Hide current password" : "Show current password"} aria-pressed={showCurPw}>
+                {showCurPw ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
           </div>
           <div className="field">
             <label htmlFor="sec-new-pw">New password</label>
-            <input id="sec-new-pw" className="input" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} minLength={8} required placeholder="Min 8 chars, letter + number" />
+            <div className="pw-wrap">
+              <input id="sec-new-pw" className="input" type={showNewPw ? "text" : "password"} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} minLength={8} required placeholder="Min 8 chars, letter + number" />
+              <button type="button" className="pw-toggle" onClick={() => setShowNewPw((v) => !v)} aria-label={showNewPw ? "Hide new password" : "Show new password"} aria-pressed={showNewPw}>
+                {showNewPw ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
           </div>
           {pwError && <div className="error-box" role="alert">{pwError}</div>}
           <button type="submit" className="btn btn-primary" disabled={pwBusy}>
