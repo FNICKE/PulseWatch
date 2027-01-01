@@ -3,6 +3,7 @@ import type { PublicUser, WorkspaceMembership, WorkspaceRole } from "../shared/t
 export interface Env {
   DB: D1Database;
   RESEND_API_KEY?: string;
+  BREVO_API_KEY?: string;
   EMAIL_FROM?: string;
   OTP_PREVIEW_MODE?: string;
 }

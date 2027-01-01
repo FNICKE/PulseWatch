@@ -11,7 +11,7 @@ interface LoginViewProps {
 interface OtpChallenge {
   challengeId: string;
   maskedEmail: string;
-  deliveryMode: "resend" | "preview";
+  deliveryMode: "brevo" | "resend" | "preview";
   previewCode?: string;
 }
 

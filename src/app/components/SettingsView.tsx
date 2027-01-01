@@ -285,11 +285,13 @@ export function SettingsView({ workspace, onUpdated, onNotify }: SettingsViewPro
             >
               <strong>Email 6-Digit Login OTP</strong>
               <span className={`pill ${otpStatus.emailOtpEnabled ? "pill-up" : "pill-soft"}`}>
-                {otpStatus.provider === "resend"
-                  ? "Active (Resend)"
-                  : otpStatus.provider === "preview"
-                    ? "Preview Mode"
-                    : "Add RESEND_API_KEY"}
+                {otpStatus.provider === "brevo"
+                  ? "Active (Brevo)"
+                  : otpStatus.provider === "resend"
+                    ? "Active (Resend)"
+                    : otpStatus.provider === "preview"
+                      ? "Preview Mode"
+                      : "Add BREVO_API_KEY / RESEND_API_KEY"}
               </span>
             </div>
           )}

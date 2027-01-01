@@ -9,14 +9,49 @@ export function maskEmail(email: string): string {
 
 export function generateSixDigitOtp(): string {
   const arr = crypto.getRandomValues(new Uint32Array(1));
-  const code = arr[0] % 1_000_000;
-  return String(code).padStart(6, "0");
+  return String(arr[0] % 1_000_000).padStart(6, "0");
 }
 
-export function getOtpDeliveryMode(env: Env): "resend" | "preview" | "none" {
+export function getOtpDeliveryMode(env: Env): "brevo" | "resend" | "preview" | "none" {
+  if (env.BREVO_API_KEY && env.BREVO_API_KEY.trim().length > 10) return "brevo";
   if (env.RESEND_API_KEY && env.RESEND_API_KEY.trim().length > 10) return "resend";
   if (env.OTP_PREVIEW_MODE === "true") return "preview";
   return "none";
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[<>&"']/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" })[ch] || ch);
+}
+
+function buildOtpEmail(userName: string, code: string): { subject: string; text: string; html: string } {
+  const safeName = escapeHtml(userName);
+  return {
+    subject: `${code} is your PulseWatch verification code`,
+    text: [
+      `Hi ${userName},`,
+      "",
+      `Your PulseWatch login verification code is: ${code}`,
+      "",
+      "This code expires in 10 minutes. If you did not try to sign in, you can ignore this email.",
+    ].join("\n"),
+    html: `
+      <div style="font-family:Inter,Arial,sans-serif;background:#f4f6fa;padding:24px;color:#0b1120;">
+        <div style="max-width:440px;margin:0 auto;background:#ffffff;border:1.5px solid #0b1120;border-radius:12px;padding:24px;">
+          <h2 style="margin:0 0 8px;font-size:20px;">PulseWatch Login Code</h2>
+          <p style="margin:0 0 16px;color:#475569;font-size:14px;">Hi ${safeName}, enter this 6-digit code to finish signing in:</p>
+          <div style="font-family:monospace;font-size:32px;font-weight:800;letter-spacing:8px;text-align:center;background:#f4f4f5;border:1.5px solid #0b1120;border-radius:10px;padding:16px 12px;margin:0 0 16px;">${code}</div>
+          <p style="margin:0;color:#64748b;font-size:12px;">Expires in 10 minutes. Never share this code with anyone.</p>
+        </div>
+      </div>
+    `,
+  };
+}
+
+function parseSender(fromRaw: string | undefined): { name: string; email: string } {
+  const raw = fromRaw?.trim() || "PulseWatch <onboarding@resend.dev>";
+  const match = raw.match(/^(.*?)<([^>]+)>$/);
+  if (match) return { name: match[1].trim() || "PulseWatch", email: match[2].trim() };
+  return { name: "PulseWatch", email: raw };
 }
 
 export async function sendLoginOtpEmail(
@@ -25,35 +60,54 @@ export async function sendLoginOtpEmail(
   userName: string,
   code: string,
 ): Promise<{ ok: boolean; error?: string }> {
+  const mode = getOtpDeliveryMode(env);
+  const { subject, text, html } = buildOtpEmail(userName, code);
+
+  // Brevo HTTP API — works with a single verified sender Gmail (no domain required)
+  if (mode === "brevo" && env.BREVO_API_KEY) {
+    if (!env.EMAIL_FROM?.trim()) {
+      return { ok: false, error: "Set EMAIL_FROM in Cloudflare Worker variables to your verified Brevo sender email." };
+    }
+    const sender = parseSender(env.EMAIL_FROM);
+    try {
+      const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": env.BREVO_API_KEY.trim(),
+          "Content-Type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({
+          sender: { name: sender.name, email: sender.email },
+          to: [{ email: toEmail, name: userName }],
+          subject,
+          textContent: text,
+          htmlContent: html,
+        }),
+      });
+      if (!res.ok) {
+        const raw = (await res.text()).slice(0, 300);
+        let msg = `Brevo returned HTTP ${res.status}.`;
+        try {
+          const parsed = JSON.parse(raw) as { message?: string };
+          if (parsed.message) msg = parsed.message;
+        } catch {}
+        console.error(JSON.stringify({ level: "error", event: "otp_brevo_failed", status: res.status, msg }));
+        return { ok: false, error: msg };
+      }
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : "Failed to send email via Brevo." };
+    }
+  }
+
+  // Resend HTTP API
   const apiKey = env.RESEND_API_KEY?.trim();
   if (!apiKey) {
-    return { ok: false, error: "RESEND_API_KEY is not configured." };
+    return { ok: false, error: "No email provider secret configured (add BREVO_API_KEY or RESEND_API_KEY)." };
   }
 
   const from = env.EMAIL_FROM?.trim() || "PulseWatch <onboarding@resend.dev>";
-  const subject = `${code} is your PulseWatch verification code`;
-  const text = [
-    `Hi ${userName},`,
-    "",
-    `Your PulseWatch login verification code is: ${code}`,
-    "",
-    "This code expires in 10 minutes. If you did not try to sign in, you can ignore this email.",
-  ].join("\n");
-
-  const safeName = userName.replace(/[<>&"']/g, (ch) =>
-    ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" })[ch] || ch,
-  );
-  const html = `
-    <div style="font-family:Inter,Arial,sans-serif;background:#f4f6fa;padding:24px;color:#0b1120;">
-      <div style="max-width:440px;margin:0 auto;background:#ffffff;border:1.5px solid #0b1120;border-radius:12px;padding:24px;">
-        <h2 style="margin:0 0 8px;font-size:20px;">PulseWatch Login Code</h2>
-        <p style="margin:0 0 16px;color:#475569;font-size:14px;">Hi ${safeName}, enter this 6-digit code to finish signing in:</p>
-        <div style="font-family:monospace;font-size:32px;font-weight:800;letter-spacing:8px;text-align:center;background:#f4f4f5;border:1.5px solid #0b1120;border-radius:10px;padding:16px 12px;margin:0 0 16px;">${code}</div>
-        <p style="margin:0;color:#64748b;font-size:12px;">Expires in 10 minutes. Never share this code with anyone. If you didn’t request this sign-in, ignore this email and consider changing your password.</p>
-      </div>
-    </div>
-  `;
-
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -61,21 +115,20 @@ export async function sendLoginOtpEmail(
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        from,
-        to: [toEmail],
-        subject,
-        text,
-        html,
-      }),
+      body: JSON.stringify({ from, to: [toEmail], subject, text, html }),
     });
     if (!res.ok) {
-      const errBody = (await res.text()).slice(0, 240);
-      console.error(JSON.stringify({ level: "error", event: "otp_email_failed", status: res.status, body: errBody }));
-      return { ok: false, error: `Email provider returned HTTP ${res.status}.` };
+      const raw = (await res.text()).slice(0, 300);
+      let msg = `Resend returned HTTP ${res.status}.`;
+      try {
+        const parsed = JSON.parse(raw) as { message?: string };
+        if (parsed.message) msg = parsed.message;
+      } catch {}
+      console.error(JSON.stringify({ level: "error", event: "otp_resend_failed", status: res.status, msg }));
+      return { ok: false, error: msg };
     }
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "Failed to send verification email." };
+    return { ok: false, error: e instanceof Error ? e.message : "Failed to send email via Resend." };
   }
 }

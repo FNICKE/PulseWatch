@@ -300,7 +300,7 @@ app.post("/api/auth/register", async (c) => {
   const otpMode = getOtpDeliveryMode(c.env);
   if (otpMode === "none") {
     return c.json(
-      { error: "Email verification is required before creating an account. Configure RESEND_API_KEY in Worker secrets." },
+      { error: "Email verification is required before creating an account. Configure BREVO_API_KEY or RESEND_API_KEY in Worker secrets." },
       503,
     );
   }
@@ -364,7 +364,7 @@ app.post("/api/auth/register", async (c) => {
     .bind(challengeId, userId, email, codeHash, now + 10 * 60 * 1000, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
     .run();
 
-  if (otpMode === "resend") {
+  if (otpMode === "brevo" || otpMode === "resend") {
     const sent = await sendLoginOtpEmail(c.env, email, name, code);
     if (!sent.ok) {
       return c.json({ error: sent.error || "Could not send verification email." }, 502);
@@ -375,7 +375,7 @@ app.post("/api/auth/register", async (c) => {
         challengeId,
         maskedEmail: maskEmail(email),
         expiresInSeconds: 600,
-        deliveryMode: "resend",
+        deliveryMode: otpMode,
         defaultSlug: slug,
       },
       201,
@@ -432,7 +432,7 @@ app.post("/api/auth/login", async (c) => {
   const otpMode = getOtpDeliveryMode(c.env);
   if (otpMode === "none") {
     return c.json(
-      { error: "Email verification is required before signing in. Configure RESEND_API_KEY in Cloudflare Worker secrets." },
+      { error: "Email verification is required before signing in. Configure BREVO_API_KEY or RESEND_API_KEY in Cloudflare Worker secrets." },
       503,
     );
   }
@@ -450,7 +450,7 @@ app.post("/api/auth/login", async (c) => {
     .bind(challengeId, userRow.id, userRow.email, codeHash, expiresAt, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
     .run();
 
-  if (otpMode === "resend") {
+  if (otpMode === "brevo" || otpMode === "resend") {
     const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, code);
     if (!sent.ok) {
       return c.json({ error: sent.error || "Could not send verification email." }, 502);
@@ -460,7 +460,7 @@ app.post("/api/auth/login", async (c) => {
       challengeId,
       maskedEmail: maskEmail(userRow.email),
       expiresInSeconds: 600,
-      deliveryMode: "resend",
+      deliveryMode: otpMode,
     });
   }
 
@@ -569,10 +569,10 @@ app.post("/api/auth/resend-otp", async (c) => {
     .bind(newHash, now + 10 * 60 * 1000, now, otpRow.id)
     .run();
 
-  if (otpMode === "resend") {
+  if (otpMode === "brevo" || otpMode === "resend") {
     const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, newCode);
     if (!sent.ok) return c.json({ error: sent.error || "Could not resend email." }, 502);
-    return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: "resend" });
+    return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: otpMode });
   }
 
   return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: "preview", previewCode: newCode });

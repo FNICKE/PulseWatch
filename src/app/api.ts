@@ -39,7 +39,7 @@ export const api = {
       requiresOtp?: boolean;
       challengeId?: string;
       maskedEmail?: string;
-      deliveryMode?: "resend" | "preview";
+      deliveryMode?: "brevo" | "resend" | "preview";
       previewCode?: string;
       user?: PublicUser;
     }>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
@@ -49,18 +49,18 @@ export const api = {
       body: JSON.stringify({ challengeId, code }),
     }),
   resendOtp: (challengeId: string) =>
-    req<{ ok: boolean; maskedEmail: string; deliveryMode: "resend" | "preview"; previewCode?: string }>(
+    req<{ ok: boolean; maskedEmail: string; deliveryMode: "brevo" | "resend" | "preview"; previewCode?: string }>(
       "/api/auth/resend-otp",
       { method: "POST", body: JSON.stringify({ challengeId }) },
     ),
   securityStatus: () =>
-    req<{ emailOtpEnabled: boolean; provider: "resend" | "preview" | "none" }>("/api/auth/security-status"),
+    req<{ emailOtpEnabled: boolean; provider: "brevo" | "resend" | "preview" | "none" }>("/api/auth/security-status"),
   register: (name: string, email: string, password: string, workspaceName?: string) =>
     req<{
       requiresOtp?: boolean;
       challengeId?: string;
       maskedEmail?: string;
-      deliveryMode?: "resend" | "preview";
+      deliveryMode?: "brevo" | "resend" | "preview";
       previewCode?: string;
       user?: PublicUser;
       defaultSlug: string;
