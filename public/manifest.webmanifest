@@ -1,0 +1,17 @@
+{
+  "name": "PulseWatch",
+  "short_name": "PulseWatch",
+  "description": "Edge uptime monitoring, incident war rooms, HMAC webhooks, and public status pages.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f5f9",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
