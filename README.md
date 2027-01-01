@@ -2,6 +2,13 @@
 
 Edge uptime monitoring, anti-flap incident response, HMAC-signed alerts, and public status pages — built 100% on **Cloudflare Workers**, **Hono**, **Cloudflare D1**, and **React + Vite + TypeScript**.
 
+## Live Demo
+
+- **App:** https://pulsewatch.rathodsachin0766.workers.dev
+- **Public Status Page:** https://pulsewatch.rathodsachin0766.workers.dev/status/acme
+
+> Demo login (Owner): `priya@acme.dev` / `demo123` · Viewer: `guest@acme.dev` / `demo123`
+
 ## Features
 
 - **10 Full Pages:** Operations Overview (interactive area, donut, vertical & horizontal bar charts), Monitors & Check Rules, Incident War Room + Markdown Post-Mortems, Analytics & SLA Reports (error budget + CSV export), Edge Check Logs, Maintenance Windows, Alerts & Signed Webhooks, Team / RBAC / CI/CD API Keys, Workspace Settings & Security, and Public Status Pages (`/status/:slug`).
