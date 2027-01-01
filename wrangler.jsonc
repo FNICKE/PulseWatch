@@ -21,7 +21,7 @@
     {
       "binding": "DB",
       "database_name": "pulsewatch-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "a74bcf8a-0dce-492b-9a12-5930e451549e",
       "migrations_dir": "migrations"
     }
   ]
