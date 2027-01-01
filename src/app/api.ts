@@ -63,7 +63,7 @@ export const api = {
       deliveryMode?: "brevo" | "resend" | "preview";
       previewCode?: string;
       user?: PublicUser;
-      defaultSlug: string;
+      defaultSlug?: string;
     }>("/api/auth/register", {
       method: "POST",
       body: JSON.stringify({ name, email, password, workspaceName }),

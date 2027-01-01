@@ -330,45 +330,34 @@ app.post("/api/auth/register", async (c) => {
   const exists = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
   if (exists) return c.json({ error: "Email is already registered." }, 409);
 
-  const { saltHex, hashHex } = await hashPassword(password);
   const now = Date.now();
-  const uIns = await c.env.DB.prepare(
-    "INSERT INTO users (name, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?)",
-  )
-    .bind(name, email, hashHex, saltHex, now)
-    .run();
-  const userId = Number(uIns.meta.last_row_id);
+  await c.env.DB.prepare("DELETE FROM pending_signups WHERE expires_at < ?").bind(now).run();
 
-  const baseSlug = wsName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28) || "workspace";
-  const slug = `${baseSlug}-${userId}`;
-  const wIns = await c.env.DB.prepare(
-    "INSERT INTO workspaces (name, slug, plan, status_page_title, status_page_public, created_at) VALUES (?, ?, 'free', ?, 1, ?)",
-  )
-    .bind(wsName, slug, `${wsName} Status`, now)
-    .run();
-  const wsId = Number(wIns.meta.last_row_id);
-
-  await c.env.DB.prepare("INSERT INTO workspace_members (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)")
-    .bind(wsId, userId, now)
-    .run();
-  await writeAuditLog(c.env.DB, wsId, userId, name, "workspace.created", `Created workspace ${wsName}`);
-
-  // Always require 6-digit email OTP verification before issuing a session cookie.
+  // Do NOT save email or password in users/workspaces until OTP verification succeeds.
   const code = generateSixDigitOtp();
   const challengeId = bytesToHex(crypto.getRandomValues(new Uint8Array(18)));
   const codeHash = await sha256Hex(`${challengeId}:${code}`);
-  await c.env.DB.prepare(
-    `INSERT INTO email_otps (challenge_id, user_id, email, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
-     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-  )
-    .bind(challengeId, userId, email, codeHash, now + 10 * 60 * 1000, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
-    .run();
+  const expiresAt = now + 10 * 60 * 1000;
+  const userAgent = (c.req.header("user-agent") ?? "").slice(0, 180);
 
   if (otpMode === "brevo" || otpMode === "resend") {
     const sent = await sendLoginOtpEmail(c.env, email, name, code);
     if (!sent.ok) {
+      // Provider rejected delivery: nothing is written to the database at all.
       return c.json({ error: sent.error || "Could not send verification email." }, 502);
     }
+  }
+
+  const { saltHex, hashHex } = await hashPassword(password);
+  await c.env.DB.prepare("DELETE FROM pending_signups WHERE email = ?").bind(email).run();
+  await c.env.DB.prepare(
+    `INSERT INTO pending_signups (challenge_id, name, email, password_hash, password_salt, workspace_name, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+  )
+    .bind(challengeId, name, email, hashHex, saltHex, wsName, codeHash, expiresAt, userAgent, ip, now)
+    .run();
+
+  if (otpMode === "brevo" || otpMode === "resend") {
     return c.json(
       {
         requiresOtp: true,
@@ -376,7 +365,6 @@ app.post("/api/auth/register", async (c) => {
         maskedEmail: maskEmail(email),
         expiresInSeconds: 600,
         deliveryMode: otpMode,
-        defaultSlug: slug,
       },
       201,
     );
@@ -390,7 +378,6 @@ app.post("/api/auth/register", async (c) => {
       expiresInSeconds: 600,
       deliveryMode: "preview",
       previewCode: code,
-      defaultSlug: slug,
     },
     201,
   );
@@ -443,18 +430,17 @@ app.post("/api/auth/login", async (c) => {
   const now = Date.now();
   const expiresAt = now + 10 * 60 * 1000;
 
-  await c.env.DB.prepare(
-    `INSERT INTO email_otps (challenge_id, user_id, email, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
-     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-  )
-    .bind(challengeId, userRow.id, userRow.email, codeHash, expiresAt, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
-    .run();
-
   if (otpMode === "brevo" || otpMode === "resend") {
     const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, code);
     if (!sent.ok) {
       return c.json({ error: sent.error || "Could not send verification email." }, 502);
     }
+    await c.env.DB.prepare(
+      `INSERT INTO email_otps (challenge_id, user_id, email, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+    )
+      .bind(challengeId, userRow.id, userRow.email, codeHash, expiresAt, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
+      .run();
     return c.json({
       requiresOtp: true,
       challengeId,
@@ -465,6 +451,12 @@ app.post("/api/auth/login", async (c) => {
   }
 
   // Explicit local dev preview mode only (OTP_PREVIEW_MODE=true)
+  await c.env.DB.prepare(
+    `INSERT INTO email_otps (challenge_id, user_id, email, code_hash, attempts, expires_at, user_agent, ip_address, created_at)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+  )
+    .bind(challengeId, userRow.id, userRow.email, codeHash, expiresAt, (c.req.header("user-agent") ?? "").slice(0, 180), ip, now)
+    .run();
   return c.json({
     requiresOtp: true,
     challengeId,
@@ -484,6 +476,9 @@ app.post("/api/auth/verify-otp", async (c) => {
     return c.json({ error: "Enter the 6-digit verification code." }, 400);
   }
 
+  const now = Date.now();
+  await c.env.DB.prepare("DELETE FROM pending_signups WHERE expires_at < ?").bind(now).run();
+
   const otpRow = await c.env.DB.prepare("SELECT * FROM email_otps WHERE challenge_id = ?")
     .bind(challengeId)
     .first<{
@@ -498,33 +493,108 @@ app.post("/api/auth/verify-otp", async (c) => {
       ip_address: string | null;
     }>();
 
-  if (!otpRow || otpRow.consumed_at) {
+  if (otpRow) {
+    if (otpRow.consumed_at) {
+      return c.json({ error: "Invalid or already used verification challenge." }, 400);
+    }
+    if (now > otpRow.expires_at) {
+      return c.json({ error: "Verification code expired. Please sign in again." }, 410);
+    }
+    if (otpRow.attempts >= 5) {
+      return c.json({ error: "Too many incorrect codes. Please sign in again." }, 429);
+    }
+
+    const expectedHash = await sha256Hex(`${challengeId}:${code}`);
+    if (expectedHash !== otpRow.code_hash) {
+      await c.env.DB.prepare("UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?").bind(otpRow.id).run();
+      const left = Math.max(0, 4 - otpRow.attempts);
+      return c.json({ error: `Incorrect code. ${left} attempt${left === 1 ? "" : "s"} remaining.` }, 401);
+    }
+
+    await c.env.DB.prepare("UPDATE email_otps SET consumed_at = ? WHERE id = ?").bind(now, otpRow.id).run();
+    const userRow = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(otpRow.user_id).first<UserRow>();
+    if (!userRow) return c.json({ error: "Account not found." }, 404);
+
+    await createSession(c.env.DB, userRow.id, c, {
+      userAgent: otpRow.user_agent || c.req.header("user-agent"),
+      ipAddress: otpRow.ip_address || getClientIp(c),
+    });
+    return c.json({
+      user: { id: userRow.id, name: userRow.name, email: userRow.email, createdAt: userRow.created_at },
+    });
+  }
+
+  // Pending signup verification: account is ONLY saved in users/workspaces right here after OTP succeeds.
+  const pending = await c.env.DB.prepare("SELECT * FROM pending_signups WHERE challenge_id = ?")
+    .bind(challengeId)
+    .first<{
+      challenge_id: string;
+      name: string;
+      email: string;
+      password_hash: string;
+      password_salt: string;
+      workspace_name: string;
+      code_hash: string;
+      attempts: number;
+      expires_at: number;
+      user_agent: string | null;
+      ip_address: string | null;
+    }>();
+
+  if (!pending) {
     return c.json({ error: "Invalid or already used verification challenge." }, 400);
   }
-  if (Date.now() > otpRow.expires_at) {
-    return c.json({ error: "Verification code expired. Please sign in again." }, 410);
+  if (now > pending.expires_at) {
+    await c.env.DB.prepare("DELETE FROM pending_signups WHERE challenge_id = ?").bind(challengeId).run();
+    return c.json({ error: "Verification code expired. Please sign up again." }, 410);
   }
-  if (otpRow.attempts >= 5) {
-    return c.json({ error: "Too many incorrect codes. Please sign in again." }, 429);
+  if (pending.attempts >= 5) {
+    await c.env.DB.prepare("DELETE FROM pending_signups WHERE challenge_id = ?").bind(challengeId).run();
+    return c.json({ error: "Too many incorrect codes. Please sign up again." }, 429);
   }
 
   const expectedHash = await sha256Hex(`${challengeId}:${code}`);
-  if (expectedHash !== otpRow.code_hash) {
-    await c.env.DB.prepare("UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?").bind(otpRow.id).run();
-    const left = Math.max(0, 4 - otpRow.attempts);
+  if (expectedHash !== pending.code_hash) {
+    await c.env.DB.prepare("UPDATE pending_signups SET attempts = attempts + 1 WHERE challenge_id = ?").bind(challengeId).run();
+    const left = Math.max(0, 4 - pending.attempts);
     return c.json({ error: `Incorrect code. ${left} attempt${left === 1 ? "" : "s"} remaining.` }, 401);
   }
 
-  await c.env.DB.prepare("UPDATE email_otps SET consumed_at = ? WHERE id = ?").bind(Date.now(), otpRow.id).run();
-  const userRow = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(otpRow.user_id).first<UserRow>();
-  if (!userRow) return c.json({ error: "Account not found." }, 404);
+  const alreadyExists = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(pending.email).first();
+  if (alreadyExists) {
+    await c.env.DB.prepare("DELETE FROM pending_signups WHERE email = ?").bind(pending.email).run();
+    return c.json({ error: "Email is already registered." }, 409);
+  }
 
-  await createSession(c.env.DB, userRow.id, c, {
-    userAgent: otpRow.user_agent || c.req.header("user-agent"),
-    ipAddress: otpRow.ip_address || getClientIp(c),
+  const uIns = await c.env.DB.prepare(
+    "INSERT INTO users (name, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(pending.name, pending.email, pending.password_hash, pending.password_salt, now)
+    .run();
+  const userId = Number(uIns.meta.last_row_id);
+
+  const baseSlug =
+    pending.workspace_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28) || "workspace";
+  const slug = `${baseSlug}-${userId}`;
+  const wIns = await c.env.DB.prepare(
+    "INSERT INTO workspaces (name, slug, plan, status_page_title, status_page_public, created_at) VALUES (?, ?, 'free', ?, 1, ?)",
+  )
+    .bind(pending.workspace_name, slug, `${pending.workspace_name} Status`, now)
+    .run();
+  const wsId = Number(wIns.meta.last_row_id);
+
+  await c.env.DB.prepare("INSERT INTO workspace_members (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)")
+    .bind(wsId, userId, now)
+    .run();
+  await writeAuditLog(c.env.DB, wsId, userId, pending.name, "workspace.created", `Created workspace ${pending.workspace_name}`);
+  await c.env.DB.prepare("DELETE FROM pending_signups WHERE email = ?").bind(pending.email).run();
+
+  await createSession(c.env.DB, userId, c, {
+    userAgent: pending.user_agent || c.req.header("user-agent"),
+    ipAddress: pending.ip_address || getClientIp(c),
   });
   return c.json({
-    user: { id: userRow.id, name: userRow.name, email: userRow.email, createdAt: userRow.created_at },
+    user: { id: userId, name: pending.name, email: pending.email, createdAt: now },
   });
 });
 
@@ -532,6 +602,10 @@ app.post("/api/auth/resend-otp", async (c) => {
   const body = await c.req.json<{ challengeId?: string }>().catch(() => null);
   const challengeId = body?.challengeId?.trim() ?? "";
   if (challengeId.length < 16) return c.json({ error: "Invalid challenge." }, 400);
+
+  const now = Date.now();
+  const otpMode = getOtpDeliveryMode(c.env);
+  if (otpMode === "none") return c.json({ error: "Email OTP is not enabled." }, 400);
 
   const otpRow = await c.env.DB.prepare("SELECT * FROM email_otps WHERE challenge_id = ?")
     .bind(challengeId)
@@ -543,39 +617,71 @@ app.post("/api/auth/resend-otp", async (c) => {
       created_at: number;
     }>();
 
-  if (!otpRow || otpRow.consumed_at) {
-    return c.json({ error: "Challenge is no longer active." }, 400);
+  if (otpRow) {
+    if (otpRow.consumed_at) {
+      return c.json({ error: "Challenge is no longer active." }, 400);
+    }
+    const elapsedSec = Math.floor((now - otpRow.created_at) / 1000);
+    if (elapsedSec < 60) {
+      return c.json({ error: `Please wait ${60 - elapsedSec}s before resending.`, retryAfterSeconds: 60 - elapsedSec }, 429);
+    }
+    const userRow = await c.env.DB.prepare("SELECT name, email FROM users WHERE id = ?")
+      .bind(otpRow.user_id)
+      .first<{ name: string; email: string }>();
+    if (!userRow) return c.json({ error: "Account not found." }, 404);
+
+    const newCode = generateSixDigitOtp();
+    const newHash = await sha256Hex(`${challengeId}:${newCode}`);
+    if (otpMode === "brevo" || otpMode === "resend") {
+      const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, newCode);
+      if (!sent.ok) return c.json({ error: sent.error || "Could not resend email." }, 502);
+      await c.env.DB.prepare(
+        "UPDATE email_otps SET code_hash = ?, attempts = 0, expires_at = ?, created_at = ? WHERE id = ?",
+      )
+        .bind(newHash, now + 10 * 60 * 1000, now, otpRow.id)
+        .run();
+      return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: otpMode });
+    }
+
+    await c.env.DB.prepare(
+      "UPDATE email_otps SET code_hash = ?, attempts = 0, expires_at = ?, created_at = ? WHERE id = ?",
+    )
+      .bind(newHash, now + 10 * 60 * 1000, now, otpRow.id)
+      .run();
+    return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: "preview", previewCode: newCode });
   }
 
-  const now = Date.now();
-  const elapsedSec = Math.floor((now - otpRow.created_at) / 1000);
+  const pending = await c.env.DB.prepare("SELECT challenge_id, name, email, created_at FROM pending_signups WHERE challenge_id = ?")
+    .bind(challengeId)
+    .first<{ challenge_id: string; name: string; email: string; created_at: number }>();
+
+  if (!pending) {
+    return c.json({ error: "Challenge is no longer active." }, 400);
+  }
+  const elapsedSec = Math.floor((now - pending.created_at) / 1000);
   if (elapsedSec < 60) {
     return c.json({ error: `Please wait ${60 - elapsedSec}s before resending.`, retryAfterSeconds: 60 - elapsedSec }, 429);
   }
 
-  const otpMode = getOtpDeliveryMode(c.env);
-  if (otpMode === "none") return c.json({ error: "Email OTP is not enabled." }, 400);
-
-  const userRow = await c.env.DB.prepare("SELECT name, email FROM users WHERE id = ?")
-    .bind(otpRow.user_id)
-    .first<{ name: string; email: string }>();
-  if (!userRow) return c.json({ error: "Account not found." }, 404);
-
   const newCode = generateSixDigitOtp();
   const newHash = await sha256Hex(`${challengeId}:${newCode}`);
-  await c.env.DB.prepare(
-    "UPDATE email_otps SET code_hash = ?, attempts = 0, expires_at = ?, created_at = ? WHERE id = ?",
-  )
-    .bind(newHash, now + 10 * 60 * 1000, now, otpRow.id)
-    .run();
-
   if (otpMode === "brevo" || otpMode === "resend") {
-    const sent = await sendLoginOtpEmail(c.env, userRow.email, userRow.name, newCode);
+    const sent = await sendLoginOtpEmail(c.env, pending.email, pending.name, newCode);
     if (!sent.ok) return c.json({ error: sent.error || "Could not resend email." }, 502);
-    return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: otpMode });
+    await c.env.DB.prepare(
+      "UPDATE pending_signups SET code_hash = ?, attempts = 0, expires_at = ?, created_at = ? WHERE challenge_id = ?",
+    )
+      .bind(newHash, now + 10 * 60 * 1000, now, challengeId)
+      .run();
+    return c.json({ ok: true, maskedEmail: maskEmail(pending.email), deliveryMode: otpMode });
   }
 
-  return c.json({ ok: true, maskedEmail: maskEmail(userRow.email), deliveryMode: "preview", previewCode: newCode });
+  await c.env.DB.prepare(
+    "UPDATE pending_signups SET code_hash = ?, attempts = 0, expires_at = ?, created_at = ? WHERE challenge_id = ?",
+  )
+    .bind(newHash, now + 10 * 60 * 1000, now, challengeId)
+    .run();
+  return c.json({ ok: true, maskedEmail: maskEmail(pending.email), deliveryMode: "preview", previewCode: newCode });
 });
 
 app.get("/api/auth/security-status", (c) => {
